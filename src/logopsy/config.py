@@ -1,0 +1,56 @@
+"""Runtime configuration: locate autopsy artifacts and build the source registry.
+
+A tiny ``.env`` loader is included so the tool behaves like the Node spine
+(which reads ``.env`` from the automation repo root) without forcing a
+``python-dotenv`` dependency.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from logopsy.sources.base import SourceRegistry
+from logopsy.sources.datadog import DatadogLogSource
+
+
+def load_env_file(path: Path) -> None:
+    """Populate ``os.environ`` from a ``.env`` file without overriding existing vars."""
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key, val = key.strip(), val.strip().strip("\"'")
+        os.environ.setdefault(key, val)
+
+
+def find_autopsy_dir(start: Path | None = None) -> Path | None:
+    """Walk up from ``start`` (default: cwd) looking for ``.claude/autopsy``."""
+    cur = (start or Path.cwd()).resolve()
+    for d in [cur, *cur.parents]:
+        candidate = d / ".claude" / "autopsy"
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def build_registry(env_file: Path | None = None) -> SourceRegistry:
+    """Construct the registry from the environment.
+
+    Today this registers Datadog. New backends are added here (or via plugins)
+    — the rest of logopsy never changes when a source is added.
+    """
+    if env_file is not None:
+        load_env_file(env_file)
+    else:
+        # Best-effort: pick up .env next to the autopsy dir, like the Node spine.
+        autopsy = find_autopsy_dir()
+        if autopsy is not None:
+            load_env_file(autopsy.parent.parent / ".env")
+
+    reg = SourceRegistry()
+    reg.register(DatadogLogSource())
+    return reg

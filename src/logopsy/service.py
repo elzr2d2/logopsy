@@ -1,0 +1,106 @@
+"""Shared service layer.
+
+The CLI and the MCP server are thin shells over this module — neither contains
+business logic. Every operation here takes an explicit ``SourceRegistry`` so it
+is trivially testable with a fake source and has no global state.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+from logopsy import autopsy as autopsy_reader
+from logopsy.correlate import correlate, derive_findings
+from logopsy.models import (
+    AutopsyReport,
+    CorrelationResult,
+    LogQuery,
+    LogSearchResult,
+    SourceCapabilities,
+    TimeWindow,
+)
+from logopsy.sources.base import SourceRegistry
+
+
+def list_sources(registry: SourceRegistry) -> list[SourceCapabilities]:
+    """Capabilities + configured-state for every registered adapter."""
+    return [s.capabilities() for s in registry.all()]
+
+
+async def search_logs(
+    registry: SourceRegistry,
+    *,
+    source: str,
+    text: str | None = None,
+    trace_id: str | None = None,
+    tx_id: str | None = None,
+    service: str | None = None,
+    raw: str | None = None,
+    minutes: int = 15,
+    at: datetime | None = None,
+    limit: int = 100,
+) -> LogSearchResult:
+    """Run a single-source query. ``source`` must name a registered adapter."""
+    adapter = registry.get(source)
+    window = TimeWindow.around(at, minutes) if at else TimeWindow.last(minutes)
+    query = LogQuery(
+        text=text,
+        trace_id=trace_id,
+        tx_id=tx_id,
+        service=service,
+        raw=raw,
+        window=window,
+        limit=limit,
+    )
+    return await adapter.search(query)
+
+
+async def correlate_id(
+    registry: SourceRegistry,
+    *,
+    trace_id: str | None = None,
+    tx_id: str | None = None,
+    minutes: int = 15,
+    at: datetime | None = None,
+) -> CorrelationResult:
+    """Correlate one id across all configured sources."""
+    window = TimeWindow.around(at, minutes) if at else TimeWindow.last(minutes)
+    return await correlate(registry, trace_id=trace_id, tx_id=tx_id, window=window)
+
+
+async def autopsy_summary(
+    registry: SourceRegistry,
+    *,
+    autopsy_dir: Path,
+    enrich: bool = False,
+    minutes: int = 15,
+) -> dict:
+    """Load the last autopsy report; optionally re-correlate each cluster's id
+    across the currently-configured sources (backend-agnostic re-enrichment)."""
+    report: AutopsyReport = autopsy_reader.load_report(autopsy_dir)
+    summary: dict = {
+        "generatedAt": report.generatedAt,
+        "clusterCount": report.clusterCount,
+        "datadogQueried": report.datadogQueried,
+        "clusters": [],
+    }
+    for cluster in report.clusters:
+        entry: dict = {
+            "endpoint": f"{cluster.method} {cluster.url}",
+            "status": cluster.status,
+            "tx_id": cluster.tx_id,
+            "trace_id": cluster.trace_id,
+            "tests_affected": len(cluster.tests),
+        }
+        if enrich and cluster.correlation_id:
+            corr = await correlate_id(
+                registry,
+                tx_id=cluster.tx_id,
+                trace_id=None if cluster.tx_id else cluster.trace_id,
+                minutes=minutes,
+            )
+            entry["findings"] = derive_findings(corr.merged_errors, status=cluster.status)
+            entry["services"] = corr.merged_services
+        summary["clusters"].append(entry)
+    return summary

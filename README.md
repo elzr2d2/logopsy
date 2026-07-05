@@ -1,0 +1,123 @@
+# logopsy
+
+**Log autopsy across any observability backend.** Correlate test-run failures with
+backend logs — Datadog today, Loki / ELK / CloudWatch tomorrow — from one shared
+core, exposed as both a **CLI** and an **MCP server**.
+
+logopsy lifts the Datadog-specific query logic out of the Node `autopsy-run.js`
+spine (in the private test-automation repo) and puts it behind a generic
+`LogSource` adapter. The autopsy correlation core stays the same; the backend
+becomes a plug-in.
+
+```
+                       ┌──────────────┐      ┌──────────────┐
+   CLI  (typer) ──┐    │              │      │  Datadog     │
+                  ├──▶ │  service.py  │ ──▶  │  Loki        │  (adapters,
+   MCP server  ──┘     │  correlate   │      │  ELK …       │   one interface)
+                       └──────────────┘      └──────────────┘
+                              │
+                     reads .claude/autopsy/last-autopsy.json
+                     (produced by the Node spine — not re-run here)
+```
+
+## Why
+
+The original autopsy is excellent but **Datadog is hardcoded** in
+`datadog-query.js`. To "integrate flawlessly with other log services", the only
+thing that should change per backend is one adapter. Everything above the
+adapter line — clustering correlation, root-cause findings, the CLI, the MCP
+tools — is backend-agnostic.
+
+## Install
+
+```bash
+pip install -e .            # core + CLI
+pip install -e '.[mcp]'     # + MCP server
+pip install -e '.[dev]'     # + test deps
+```
+
+Copy `.env.example` → `.env` and fill in your Datadog keys (`DD_API_KEY`,
+`DD_APP_KEY`, `DD_SITE`). logopsy auto-loads `.env` next to the `.claude/autopsy`
+directory, exactly like the Node spine.
+
+## CLI
+
+```bash
+logopsy sources                       # which backends are configured
+logopsy trace 1234567890123456789     # correlate a trace id across all sources
+logopsy tx 0123456789abcdef01234567   # correlate an x-global-transaction-id
+logopsy search -s datadog --raw "service:service-orders status:error" -m 30
+logopsy autopsy --enrich              # summarize last autopsy run, re-correlated
+```
+
+Add `--json` to any command for machine-readable output (CI, dashboards).
+
+`trace`, `tx`, and `autopsy` also take `--dashboard` — render the correlation as a
+self-contained dark-mode HTML report (zero external requests) and open it in your
+browser. Use `--no-open` to write the file without launching a browser (CI), and
+`--out PATH` to choose where it lands (default: a temp dir).
+
+```bash
+logopsy tx 0123456789abcdef01234567 --dashboard
+logopsy autopsy --dashboard --no-open --out report.html
+```
+
+## MCP server
+
+```bash
+logopsy-mcp        # stdio transport
+```
+
+Register in Cursor / Claude Desktop (`mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "logopsy": { "command": "logopsy-mcp" }
+  }
+}
+```
+
+Tools exposed: `logopsy_list_sources`, `logopsy_search_logs`,
+`logopsy_correlate`, `logopsy_autopsy`.
+
+## Adding a log source
+
+Subclass `LogSource`, implement `capabilities()` + `search()`, register it in
+`config.build_registry()`:
+
+```python
+from logopsy.sources.base import LogSource
+from logopsy.models import LogSearchResult, SourceCapabilities
+
+class LokiLogSource(LogSource):
+    name = "loki"
+
+    def capabilities(self) -> SourceCapabilities:
+        return SourceCapabilities(name=self.name, configured=bool(self.url))
+
+    async def search(self, query) -> LogSearchResult:
+        ...  # translate query -> LogQL, map rows -> LogRecord, return from_records()
+```
+
+Contract: `search()` **never raises** for backend/auth/timeout errors — it
+returns a `LogSearchResult` with `.error` set, so one failing source never breaks
+a correlation across the others.
+
+## Relationship to the Node autopsy spine
+
+| Concern | Owner |
+|---|---|
+| Run Playwright, walk `test-results/`, cluster HTTP errors | `autopsy-run.js` (unchanged) |
+| Query logs, correlate ids, derive findings, expose CLI/MCP | **logopsy** |
+
+logopsy reads the spine's `last-autopsy.json`; it does not re-run tests.
+
+## Tests
+
+```bash
+pytest -q
+```
+
+`tests/conftest.py` ships a `FakeLogSource` — the core is tested with zero real
+backends, proving the adapter seam.

@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "logopsy"
+version = "0.1.0"
+description = "Log autopsy: correlate test-run failures with logs across any observability backend (Datadog first). Shared core, exposed as both a CLI and an MCP server."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "El Zauler" }]
+keywords = ["qa", "autopsy", "datadog", "mcp", "logs", "observability"]
+
+dependencies = [
+    "httpx>=0.27",
+    "pydantic>=2.6",
+    "typer>=0.12",
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.2"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "respx>=0.21"]
+
+[project.scripts]
+logopsy = "logopsy.cli:app"
+logopsy-mcp = "logopsy.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/logopsy"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
