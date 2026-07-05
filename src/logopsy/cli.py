@@ -170,24 +170,13 @@ def autopsy(
         raise typer.Exit(2)
     reg = _registry()
     if dashboard:
-        from logopsy import autopsy as autopsy_reader
         from logopsy import render
         try:
-            report = autopsy_reader.load_report(autopsy_dir)
+            report = service.load_autopsy(autopsy_dir)
         except AutopsyArtifactsMissing as e:
             typer.secho(str(e), fg="red")
             raise typer.Exit(2)
-        correlations = []
-        for cluster in report.clusters:
-            if cluster.correlation_id:
-                correlations.append(asyncio.run(service.correlate_id(
-                    reg,
-                    tx_id=cluster.tx_id,
-                    trace_id=None if cluster.tx_id else cluster.trace_id,
-                    minutes=minutes,
-                )))
-            else:
-                correlations.append(None)
+        correlations = _enrich_clusters(reg, report, minutes)
         html = render.render_autopsy(report, correlations, sources=service.list_sources(reg))
         _write_and_open(html, out=out, no_open=no_open)
         return
@@ -203,6 +192,49 @@ def autopsy(
         typer.echo(json.dumps(result, indent=2, default=str))
         return
     _print_autopsy(result)
+
+
+def _enrich_clusters(reg, report, minutes: int) -> list:
+    """Re-correlate each cluster's id across configured sources (None when no id)."""
+    correlations = []
+    for cluster in report.clusters:
+        if cluster.correlation_id:
+            correlations.append(asyncio.run(service.correlate_id(
+                reg,
+                tx_id=cluster.tx_id,
+                trace_id=None if cluster.tx_id else cluster.trace_id,
+                minutes=minutes,
+            )))
+        else:
+            correlations.append(None)
+    return correlations
+
+
+@app.command()
+def dashboard(
+    path: Path = typer.Option(None, "--dir", help="Path to .claude/autopsy (auto-detected)."),
+    minutes: int = typer.Option(15, "--minutes", "-m"),
+    no_open: bool = typer.Option(False, "--no-open", help="Write the report but do not open a browser."),
+    out: Path = typer.Option(None, "--out", help="Report path (default: temp dir)."),
+) -> None:
+    """Open the command center: run history + latest-run triage in one page."""
+    from logopsy import command_center
+
+    autopsy_dir = path or find_autopsy_dir()
+    if autopsy_dir is None:
+        typer.secho("No .claude/autopsy directory found. Run autopsy-run.js first.", fg="red")
+        raise typer.Exit(2)
+    reg = _registry()
+    try:
+        report = service.load_autopsy(autopsy_dir)
+    except AutopsyArtifactsMissing:
+        report = None
+    correlations = _enrich_clusters(reg, report, minutes) if report else []
+    history = service.autopsy_history(autopsy_dir)
+    html = command_center.render_command_center(
+        report, correlations, history, sources=service.list_sources(reg)
+    )
+    _write_and_open(html, out=out, no_open=no_open)
 
 
 # ── pretty printers ───────────────────────────────────────────────────────────

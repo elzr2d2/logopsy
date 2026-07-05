@@ -106,6 +106,8 @@ _CSS = """
   .finding{display:flex; gap:11px; padding:13px 14px; border-top:1px solid var(--rule); font-size:14.5px}
   .finding:first-of-type{border-top:none}
   .finding::before{content:"\\25B8"; color:var(--blood); font-family:var(--mono); flex:0 0 auto; line-height:1.5}
+  .finding.none{color:var(--muted); font-style:italic}
+  .finding.none::before{color:var(--rule)}
   .finding code{font-family:var(--mono); font-size:13px; background:var(--codebg); padding:1px 5px; border-radius:2px}
 
   /* services rollup — inline text, no charts */
@@ -208,13 +210,13 @@ def _esc(s: object) -> str:
     return _html_escape(str(s), quote=True) if s is not None else ""
 
 
-def _page(*, title: str, masthead: str, body: str) -> str:
+def _page(*, title: str, masthead: str, body: str, extra_css: str = "") -> str:
     """Wrap rendered fragments in a complete standalone HTML document."""
     return (
         "<!doctype html>\n"
         '<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>{_esc(title)}</title>\n<style>{_CSS}</style></head>\n"
+        f"<title>{_esc(title)}</title>\n<style>{_CSS}{extra_css}</style></head>\n"
         f'<body>\n<div class="wrap">\n{masthead}\n{body}\n</div>\n'
         '<div id="tip"></div>\n'
         f"<script>{_JS}</script>\n</body></html>\n"
@@ -263,7 +265,10 @@ def _flatline(errors: list[LogRecord], window: TimeWindow) -> str:
 
 def _findings_html(findings: list[str]) -> str:
     if not findings:
-        return ""
+        return (
+            '<div class="finding none"><div>no findings derived — '
+            "open the evidence link below to investigate manually</div></div>"
+        )
     rows = "".join(f'<div class="finding"><div>{_esc(f)}</div></div>' for f in findings)
     return rows
 
@@ -412,15 +417,12 @@ def render_correlation(result: CorrelationResult, *, sources: list[SourceCapabil
     return _page(title="logopsy — failure report", masthead=masthead, body=body)
 
 
-def render_autopsy(
+def _autopsy_cards(
     report: AutopsyReport,
     correlations: list[CorrelationResult | None],
-    *,
-    sources: list[SourceCapabilities],
-) -> str:
-    """Render an autopsy report. ``correlations[i]`` is the enrichment for
-    ``report.clusters[i]`` (or None when the cluster had no id / wasn't enriched)."""
-    cards = []
+) -> tuple[list[str], int, set[str]]:
+    """Per-cluster triage cards. Returns (cards, failed_count, all_services)."""
+    cards: list[str] = []
     failed = 0
     all_services: set[str] = set()
     for cluster, corr in zip(report.clusters, correlations):
@@ -439,11 +441,26 @@ def render_autopsy(
             endpoint_path=cluster.url or "—",
             status_http=f"HTTP {cluster.status}" if cluster.status else "",
             status=cluster.status, has_errors=has_errors,
-            meta=f"id {cluster.correlation_id or '—'} · {len(cluster.tests)} tests affected",
+            meta=(
+                f"id {cluster.correlation_id or '—'} · {len(cluster.tests)} "
+                f"test{'' if len(cluster.tests) == 1 else 's'} affected"
+            ),
             findings=findings, services=services, errors=errors, window=window,
             tests_line="tests: " + ", ".join(t.test or "?" for t in cluster.tests),
             deep_link=_first_deep_link(corr) if corr else None,
         ))
+    return cards, failed, all_services
+
+
+def render_autopsy(
+    report: AutopsyReport,
+    correlations: list[CorrelationResult | None],
+    *,
+    sources: list[SourceCapabilities],
+) -> str:
+    """Render an autopsy report. ``correlations[i]`` is the enrichment for
+    ``report.clusters[i]`` (or None when the cluster had no id / wasn't enriched)."""
+    cards, failed, all_services = _autopsy_cards(report, correlations)
     masthead = _masthead(
         title="Failure report · triage of run failures",
         generated=report.generatedAt or "—",

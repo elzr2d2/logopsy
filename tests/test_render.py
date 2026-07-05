@@ -178,3 +178,29 @@ def test_render_autopsy_renders_one_card_per_cluster():
     assert html.count('<section class="case') == 2
     assert "/orders/submit" in html and "bad creds" in html
     assert "s-failed" in html and "s-critical" in html   # 500 -> failed, 504 -> critical
+
+
+def test_card_without_findings_shows_placeholder_not_empty_block():
+    from logopsy.models import AutopsyCluster, AutopsyReport
+    from logopsy.render import render_autopsy
+
+    report = AutopsyReport(
+        generatedAt="2026-07-05T10:00:00.000Z", clusterCount=1,
+        clusters=[AutopsyCluster(method="GET", url="/offers", status=504, txId="TX2")],
+    )
+    html = render_autopsy(report, [None], sources=[])
+    assert "no findings derived" in html
+
+
+def test_card_singular_test_affected():
+    from logopsy.models import AutopsyCluster, AutopsyReport, AutopsyTest
+    from logopsy.render import render_autopsy
+
+    report = AutopsyReport(
+        generatedAt="2026-07-05T10:00:00.000Z", clusterCount=1,
+        clusters=[AutopsyCluster(method="GET", url="/offers", status=504, txId="TX2",
+                                 tests=[AutopsyTest(test="one")])],
+    )
+    html = render_autopsy(report, [None], sources=[])
+    assert "1 test affected" in html
+    assert "1 tests affected" not in html

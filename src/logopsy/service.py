@@ -70,6 +70,21 @@ async def correlate_id(
     return await correlate(registry, trace_id=trace_id, tx_id=tx_id, window=window)
 
 
+def load_autopsy(autopsy_dir: Path) -> AutopsyReport:
+    """Load the last autopsy report and snapshot it into run history.
+
+    The single entry point for "read the spine's artifact" — every read feeds
+    the history the command center draws from."""
+    report = autopsy_reader.load_report(autopsy_dir)
+    history_store.snapshot_report(autopsy_dir, report)
+    return report
+
+
+def autopsy_history(autopsy_dir: Path) -> list[AutopsyReport]:
+    """Snapshotted runs, newest first."""
+    return history_store.load_history(autopsy_dir)
+
+
 async def autopsy_summary(
     registry: SourceRegistry,
     *,
@@ -79,8 +94,7 @@ async def autopsy_summary(
 ) -> dict:
     """Load the last autopsy report; optionally re-correlate each cluster's id
     across the currently-configured sources (backend-agnostic re-enrichment)."""
-    report: AutopsyReport = autopsy_reader.load_report(autopsy_dir)
-    history_store.snapshot_report(autopsy_dir, report)
+    report: AutopsyReport = load_autopsy(autopsy_dir)
     summary: dict = {
         "generatedAt": report.generatedAt,
         "clusterCount": report.clusterCount,
