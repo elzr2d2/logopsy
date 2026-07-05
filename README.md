@@ -48,6 +48,7 @@ logopsy trace 1234567890123456789     # correlate a trace id across all sources
 logopsy tx 0123456789abcdef01234567   # correlate an x-global-transaction-id
 logopsy search -s datadog --raw "service:service-orders status:error" -m 30
 logopsy autopsy --enrich              # summarize last autopsy run, re-correlated
+logopsy dashboard                     # command center: run history + latest triage
 ```
 
 Add `--json` to any command for machine-readable output (CI, dashboards).
@@ -60,6 +61,20 @@ browser. Use `--no-open` to write the file without launching a browser (CI), and
 ```bash
 logopsy tx 0123456789abcdef01234567 --dashboard
 logopsy autopsy --dashboard --no-open --out report.html
+```
+
+### Command center
+
+`logopsy dashboard` renders the whole story in one page: a run-history ledger
+(one bar per autopsy run — failure clusters spike red, clean runs tick flat),
+source health, and the latest run's triage cards. History accumulates
+automatically: every time logopsy reads `last-autopsy.json` it snapshots the
+run into `.claude/autopsy/history/` (deduped by `generatedAt`, capped at 50) —
+the Node spine is never touched.
+
+```bash
+logopsy dashboard                     # open in browser
+logopsy dashboard --no-open --out cc.html   # CI artifact
 ```
 
 ## MCP server

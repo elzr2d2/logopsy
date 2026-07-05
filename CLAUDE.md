@@ -75,6 +75,15 @@ mcp_server.py ┘                                        ▲
   (zero external requests; CSS is lifted verbatim from `docs/plans/dashboard-mock.html`).
   No I/O, no correlation, no browser — `cli.py` owns those.
 
+- **`command_center.py`** — pure render for `logopsy dashboard`: run-history ledger
+  (blood bars = failure clusters, clinical ticks = clean runs), run table, latest-run
+  triage cards. Extends `render.py`'s morgue design system; same purity rules.
+
+- **`history.py`** — logopsy-owned run history. `service.load_autopsy()` snapshots
+  every report read into `.claude/autopsy/history/<generatedAt>.json` (deduped,
+  capped at `HISTORY_CAP=50`) so the command center gets a timeline without any
+  Node-spine changes.
+
 - **`autopsy.py`** — reader for the Node spine's `last-autopsy.json`. Raises
   `AutopsyArtifactsMissing` when absent.
 
@@ -99,6 +108,14 @@ mcp_server.py ┘                                        ▲
   — the domain root-cause goldmine carrying `x-ibm-client-id` (empty `[]` == config
   gap), `x-global-transaction-id`, etc. This is domain-specific to the upstream
   automation being autopsied.
+
+## Project automation (.claude/)
+
+- Skill `add-log-source` — the adapter recipe with the two contract rules.
+- Skill `verify-dashboard` — fixture-render + browser eyeball loop for HTML changes.
+- Agent `adapter-reviewer` — reviews `sources/` files against the adapter contract.
+- Hook `hooks/pytest-on-edit.py` (PostToolUse) — runs `pytest -q` after any edit
+  under `src/logopsy/`; failing output is fed back immediately.
 
 ## gsd-loop/
 

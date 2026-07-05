@@ -5,7 +5,8 @@
 `src/logopsy/` contains the installable Python package. Keep CLI behavior in
 `cli.py`, MCP transport in `mcp_server.py`, business logic in `service.py`,
 correlation heuristics in `correlate.py`, shared Pydantic models in `models.py`,
-and HTML report generation in `render.py`. Log backends live under
+HTML report generation in `render.py`, the command-center page in
+`command_center.py`, and run-history persistence in `history.py`. Log backends live under
 `src/logopsy/sources/`; `base.py` defines the adapter contract and
 `datadog.py` is the current concrete implementation. Tests live in `tests/`, with
 fixtures in `tests/conftest.py`. Planning and dashboard reference artifacts are in
