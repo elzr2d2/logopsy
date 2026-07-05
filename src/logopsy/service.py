@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from logopsy import autopsy as autopsy_reader
+from logopsy import history as history_store
 from logopsy.correlate import correlate, derive_findings
 from logopsy.models import (
     AutopsyReport,
@@ -79,6 +80,7 @@ async def autopsy_summary(
     """Load the last autopsy report; optionally re-correlate each cluster's id
     across the currently-configured sources (backend-agnostic re-enrichment)."""
     report: AutopsyReport = autopsy_reader.load_report(autopsy_dir)
+    history_store.snapshot_report(autopsy_dir, report)
     summary: dict = {
         "generatedAt": report.generatedAt,
         "clusterCount": report.clusterCount,
