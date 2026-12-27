@@ -62,8 +62,10 @@ mcp_server.py ┘                                        ▲
 
 - **`awareness.py`** — `logopsy status`: auto-detects services from env/.env and
   merges their firing alerts into one verdict. Separate seam from `LogSource`
-  (alerts, not logs). Rules: `fetch()` errors become `.error`, and any error or no
-  connected service makes the verdict `unknown`, never `ok`.
+  (alerts, not logs). Rules: `fetch()` errors become `.error`, and any error,
+  cut-off list or no connected service makes the verdict `unknown` (or worse, if
+  something is firing), never `ok`. Its models live here, not in `models.py`,
+  because only this feature uses them.
 
 - **`mcp_discovery.py`** — finds configured MCP servers per service and knows the
   official ones. Read-only: never launch a configured server, never surface its

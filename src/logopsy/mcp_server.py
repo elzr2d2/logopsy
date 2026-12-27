@@ -19,13 +19,15 @@ the import is deferred so the rest of the package works without it.
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from logopsy.autopsy import AutopsyArtifactsMissing
 from logopsy.config import build_registry, find_autopsy_dir
-from logopsy import awareness, service
+from logopsy import service
+from logopsy import service as service_layer  # `service` is also a tool argument
 
 
 def _parse_at(at: str | None) -> datetime | None:
@@ -47,6 +49,9 @@ def build_server():
         ) from e
 
     mcp = FastMCP("logopsy")
+    # build_registry() loads .env into os.environ. Keep the shell's own variables so
+    # logopsy_status never pairs a shell token with a URL from a repo's .env.
+    shell_env = dict(os.environ)
     registry = build_registry()
 
     @mcp.tool()
@@ -62,8 +67,8 @@ def build_server():
 
         A provider with ``connected: false`` but entries in ``mcp`` was not checked
         here. If that MCP server is already available to you, query it directly."""
-        result = await awareness.check(
-            awareness.discover(), minutes=minutes, service=service, mcp=awareness.discover_mcp()
+        result = await service_layer.system_status(
+            minutes=minutes, service=service, env=shell_env
         )
         return result.model_dump(mode="json")
 

@@ -103,7 +103,8 @@ official one. logopsy never launches or contacts them; it prints no args, env or
 headers. The verdict uses API credentials only, so a service reachable just through
 MCP is listed as not checked.
 
-A service that cannot be reached makes the verdict `unknown`, never `ok`. All
+A service that cannot be reached, or a cut-off list, makes the verdict `unknown` unless
+something is already firing; it never reads as `ok`. All
 variables of one service must come from the same place, so a `.env` in a cloned
 repo cannot redirect a token held in your shell. Everything is read-only.
 

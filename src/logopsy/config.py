@@ -19,8 +19,8 @@ def parse_env_file(path: Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     out: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        line = line.strip().removeprefix("export ")
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, val = line.partition("=")

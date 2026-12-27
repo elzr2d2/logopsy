@@ -17,7 +17,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import httpx
 from pydantic import BaseModel, Field, field_validator
@@ -50,6 +50,20 @@ class Signal(BaseModel):
         return _CONTROL.sub(" ", v).strip() if v else v
 
 
+    @field_validator("since")
+    @classmethod
+    def _utc(cls, v: datetime | None) -> datetime | None:
+        if v is None:
+            return None
+        return v.astimezone(timezone.utc) if v.tzinfo else v.replace(tzinfo=timezone.utc)
+
+
+class Fetched(NamedTuple):
+    signals: list[Signal]
+    total: int  # active on the backend, which may be more than were returned
+    truncated: bool = False
+
+
 class ProviderStatus(BaseModel):
     name: str
     connected: bool = False
@@ -57,6 +71,7 @@ class ProviderStatus(BaseModel):
     detail: str | None = None
     error: str | None = None
     total: int = 0
+    truncated: bool = False
     mcp: list[McpServer] = Field(default_factory=list)  # already configured here
     official_mcp: str | None = None  # how to add the vendor's own server
     signals: list[Signal] = Field(default_factory=list, exclude=True)
@@ -106,8 +121,8 @@ class Provider(ABC):
         return status
 
     @abstractmethod
-    async def fetch(self, http: httpx.AsyncClient, minutes: int) -> tuple[list[Signal], int]:
-        """Return (signals, total active on the backend). May raise; ``check`` catches."""
+    async def fetch(self, http: httpx.AsyncClient, minutes: int) -> Fetched:
+        """Return active signals. May raise; ``check`` catches."""
 
 
 class DatadogMonitors(Provider):
@@ -119,14 +134,16 @@ class DatadogMonitors(Provider):
         site = self.cfg.get("DD_SITE", "datadoghq.com")
         headers = {"DD-API-KEY": self.cfg["DD_API_KEY"], "DD-APPLICATION-KEY": self.cfg["DD_APP_KEY"]}
 
-        async def by_status(status: str, severity: Severity) -> tuple[list[Signal], int]:
+        async def by_status(status: str, severity: Severity) -> Fetched:
             data = await _get(
                 http,
                 f"https://api.{site}/api/v1/monitor/search",
                 headers,
                 {"query": f"status:{status}", "per_page": _LIMIT},
             )
-            monitors = data["monitors"]
+            if data.get("errors"):
+                raise ValueError("error payload")
+            monitors = _list(data["monitors"])
             signals = [
                 Signal(
                     provider=self.name,
@@ -138,12 +155,17 @@ class DatadogMonitors(Provider):
                 )
                 for m in monitors
             ]
-            return signals, (data.get("metadata") or {}).get("total_count", len(monitors))
+            total = (data.get("metadata") or {}).get("total_count", len(monitors))
+            return Fetched(signals, total, total > len(monitors))
 
         parts = await asyncio.gather(
             by_status("alert", "critical"), by_status("warn", "warn"), by_status('"no data"', "nodata")
         )
-        return [s for sig, _ in parts for s in sig], sum(n for _, n in parts)
+        return Fetched(
+            [s for p in parts for s in p.signals],
+            sum(p.total for p in parts),
+            any(p.truncated for p in parts),
+        )
 
 
 class Alertmanager(Provider):
@@ -157,7 +179,7 @@ class Alertmanager(Provider):
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         alerts = await _get(http, self.cfg[self.url_key].rstrip("/") + self.path, headers, _ALERT_PARAMS)
         signals = []
-        for a in alerts:
+        for a in _list(alerts):
             labels, notes = a.get("labels") or {}, a.get("annotations") or {}
             signals.append(
                 Signal(
@@ -169,7 +191,7 @@ class Alertmanager(Provider):
                     url=a.get("generatorURL") or None,
                 )
             )
-        return signals, len(signals)
+        return Fetched(signals, len(signals))
 
 
 class Grafana(Alertmanager):
@@ -203,10 +225,11 @@ class Sentry(Provider):
                 since=i.get("firstSeen"),
                 url=i.get("permalink"),
             )
-            for i in issues
+            for i in _list(issues)
             if i.get("level") not in ("info", "debug", "sample")
         ]
-        return signals, len(signals)
+        # Only the first page is read; a full one means there may be more.
+        return Fetched(signals, len(signals), len(issues) >= _LIMIT)
 
 
 PROVIDERS: tuple[type[Provider], ...] = (DatadogMonitors, Grafana, Alertmanager, Sentry)
@@ -243,20 +266,18 @@ async def check(
             await http.aclose()
 
     everything = [s for st in statuses for s in st.signals]
-    signals = [s for s in everything if not service or s.service == service]
+    signals = [s for s in everything if not service or s.service.lower() == service.lower()]
     signals.sort(key=lambda s: (_RANK[s.severity], s.service, s.title))
     connected = [st for st in statuses if st.connected]
     failed = [st.name for st in connected if st.error]
-    # A filter over a cut-off list can miss matches, so finding none proves nothing.
-    partial = bool(service) and any(
-        st.total > len(st.signals) or len(st.signals) >= _LIMIT for st in connected
-    )
+    truncated = any(st.truncated for st in connected)
+    unlabelled = sum(s.service == "unknown" for s in everything) if service else 0
 
     if any(s.severity == "critical" for s in signals):
         state = "critical"
     elif any(s.severity != "nodata" for s in signals):
         state = "degraded"
-    elif failed or partial or not connected or signals:  # only "nodata" left: we are blind, not healthy
+    elif failed or truncated or unlabelled or not connected or signals:  # only "nodata" left: we are blind, not healthy
         state = "unknown"
     else:
         state = "ok"
@@ -266,13 +287,15 @@ async def check(
     else:
         summary = f"{len(signals)} active signals from {len(connected) - len(failed)}/{len(connected)} services"
         if service:
-            unlabelled = sum(s.service == "unknown" for s in everything)
             summary += f" for {service}"
             summary += f"; {unlabelled} more have no service label" if unlabelled else ""
-            summary += "; list cut off, may be incomplete" if partial else ""
+        summary += "; list cut off, may be incomplete" if truncated else ""
         if failed:
             summary += f"; unreachable: {', '.join(failed)}"
-    mcp_only = [st.name for st in statuses if st.mcp and not st.connected]
+    half = [p.name for p in providers if p.cfg and not p.connection().connected]
+    if half:
+        summary += f"; not checked, incomplete credentials: {', '.join(half)}"
+    mcp_only = [st.name for st in statuses if st.mcp and not st.connected and st.name not in half]
     if mcp_only:
         summary += f"; not checked, MCP only: {', '.join(mcp_only)}"
     return SystemStatus(
@@ -294,14 +317,14 @@ async def _run(provider: Provider, http: httpx.AsyncClient, minutes: int, mcp: M
     if not status.connected:
         return status
     try:
-        status.signals, status.total = await provider.fetch(http, minutes)
+        status.signals, status.total, status.truncated = await provider.fetch(http, minutes)
     except httpx.HTTPStatusError as e:
         code = e.response.status_code
         hint = " (check credentials/permissions)" if code in (401, 403) else ""
         status.error = f"HTTP {code}{hint}"
     except (httpx.HTTPError, httpx.InvalidURL) as e:
         status.error = f"request failed: {type(e).__name__}"
-    except (ValueError, KeyError, TypeError, AttributeError) as e:
+    except Exception as e:  # remote payloads can break parsing in any way; never crash or read as ok
         status.error = f"unexpected response: {type(e).__name__}"
     return status
 
@@ -310,6 +333,13 @@ async def _get(http: httpx.AsyncClient, url: str, headers: dict[str, str], param
     resp = await http.get(url, headers=headers, params=params)
     resp.raise_for_status()
     return resp.json()
+
+
+def _list(value: Any) -> list:
+    """An empty dict or string iterates like "no alerts", so insist on a list."""
+    if not isinstance(value, list):
+        raise TypeError("expected a list")
+    return value
 
 
 def _project_dirs(start: Path) -> list[Path]:

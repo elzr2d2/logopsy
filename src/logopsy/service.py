@@ -7,10 +7,12 @@ is trivially testable with a fake source and has no global state.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 
 from logopsy import autopsy as autopsy_reader
+from logopsy import awareness
 from logopsy import history as history_store
 from logopsy.correlate import correlate, derive_findings
 from logopsy.models import (
@@ -28,6 +30,29 @@ from logopsy.sources.base import SourceRegistry
 def list_sources(registry: SourceRegistry) -> list[SourceCapabilities]:
     """Capabilities + configured-state for every registered adapter."""
     return [s.capabilities() for s in registry.all()]
+
+
+async def system_status(
+    *, minutes: int = 60, service: str | None = None, env: Mapping[str, str] | None = None
+) -> awareness.SystemStatus:
+    """What is firing now across every auto-detected service.
+
+    Pass ``env`` when a ``.env`` was already loaded into ``os.environ``: discovery
+    must see the shell's own variables to keep the two apart.
+    """
+    return await awareness.check(
+        awareness.discover(env), minutes=minutes, service=service, mcp=awareness.discover_mcp()
+    )
+
+
+def detect_services() -> dict:
+    """What ``system_status`` would use, without any network call."""
+    mcp = awareness.discover_mcp()
+    return {
+        "providers": [p.connection(mcp) for p in awareness.discover()],
+        "other_mcp": mcp.other,
+        "unreadable": mcp.unreadable,
+    }
 
 
 async def search_logs(

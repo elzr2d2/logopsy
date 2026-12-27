@@ -151,6 +151,11 @@ class DatadogLogSource(LogSource):
 
         try:
             data = await self._post(url, body, headers)
+            if data.get("errors") or not isinstance(data.get("data"), list):
+                raise ValueError("no usable data")
+            records = [self._to_record(item) for item in data["data"]]
+            meta = data.get("meta") or {}
+            truncated = bool((meta.get("page") or {}).get("after"))
         except httpx.HTTPStatusError as e:
             return LogSearchResult(
                 source=self.name,
@@ -165,17 +170,28 @@ class DatadogLogSource(LogSource):
                 query=dd_query,
                 window=query.window,
                 deep_link=self.deep_link(query),
-                error=f"Datadog request failed: {e}",
+                error=f"Datadog request failed: {type(e).__name__}",
+            )
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError) as e:
+            return LogSearchResult(
+                source=self.name,
+                query=dd_query,
+                window=query.window,
+                deep_link=self.deep_link(query),
+                error=f"Datadog returned an unexpected response ({type(e).__name__})",
             )
 
-        records = [self._to_record(item) for item in (data.get("data") or [])]
-        return LogSearchResult.from_records(
+        result = LogSearchResult.from_records(
             source=self.name,
             query=dd_query,
             window=query.window,
             records=records,
             deep_link=self.deep_link(query),
         )
+        result.truncated = truncated
+        if meta.get("status") == "timeout":
+            result.error = "Datadog query timed out, results are partial"
+        return result
 
     async def _post(self, url: str, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         if self._client is not None:
@@ -220,9 +236,10 @@ class DatadogLogSource(LogSource):
 def _parse_ts(value: Any) -> datetime | None:
     if not value:
         return None
-    if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, OverflowError, OSError):
         return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)

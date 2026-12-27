@@ -146,6 +146,10 @@ def derive_findings(
             findings.append(
                 "No log source is configured, so nothing was searched. Run `logopsy sources`."
             )
+        elif any(r.truncated for r in per_source or []):
+            findings.append(
+                "No errors among the newest logs, but older ones were not read — narrow the window."
+            )
         elif not failed:
             findings.append("No error-level logs found in window — widen the time window or check the id.")
     if failed:

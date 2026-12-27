@@ -20,6 +20,7 @@ from pathlib import Path
 import typer
 
 from logopsy.autopsy import AutopsyArtifactsMissing
+from logopsy.awareness import exit_code
 from logopsy.config import build_registry, find_autopsy_dir
 from logopsy.models import CorrelationResult, LogSearchResult
 from logopsy import service
@@ -83,16 +84,14 @@ def status(
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
     """What is broken right now, across every auto-detected service."""
-    from logopsy import awareness
-
-    providers = awareness.discover()
-    mcp = awareness.discover_mcp()
+    if detect and check:
+        raise typer.BadParameter("--detect makes no network calls, so there is nothing to --check")
     if detect:
-        rows = [p.connection(mcp) for p in providers]
+        found = service.detect_services()
         if json_out:
-            typer.echo(json.dumps([r.model_dump() for r in rows], indent=2))
+            typer.echo(json.dumps(found, indent=2, default=lambda m: m.model_dump(mode="json")))
             return
-        for r in rows:
+        for r in found["providers"]:
             mark = "✓" if r.connected else "✗"
             typer.echo(f"  {mark} {r.name}  ({r.origin if r.connected else r.detail})")
             for m in r.mcp:
@@ -100,18 +99,19 @@ def status(
                 typer.echo(f"      MCP: {m.name}  {kind}, {m.transport} {m.target}  ({m.found_in})")
             if not r.mcp:
                 typer.echo(f"      MCP: none configured; official: {r.official_mcp or 'none known'}")
-        if mcp.other:
-            typer.echo(f"  other MCP servers, not matched: {', '.join(m.name for m in mcp.other)}")
-        for path in mcp.unreadable:
+        if found["other_mcp"]:
+            names = ", ".join(m.name for m in found["other_mcp"])
+            typer.echo(f"  other MCP servers, not matched: {names}")
+        for path in found["unreadable"]:
             typer.secho(f"  ! could not parse {path}", fg="yellow")
         return
-    result = asyncio.run(awareness.check(providers, minutes=minutes, service=service_name, mcp=mcp))
+    result = asyncio.run(service.system_status(minutes=minutes, service=service_name))
     if json_out:
         _emit(result, True)
     else:
         _print_status(result)
     if check:
-        raise typer.Exit(awareness.exit_code(result))
+        raise typer.Exit(exit_code(result))
 
 
 @app.command()

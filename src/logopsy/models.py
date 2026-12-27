@@ -131,6 +131,7 @@ class LogSearchResult(BaseModel):
     errors: list[LogRecord] = Field(default_factory=list)
     deep_link: str | None = None
     error: str | None = None  # adapter-level failure (auth, timeout, ...)
+    truncated: bool = False  # backend had more records than were returned
 
     @classmethod
     def from_records(
@@ -206,6 +207,8 @@ def _parse_iso(value: str | None) -> datetime | None:
     try:
         at = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
     except ValueError:
+        return None
+    if not 2000 <= at.year < 9999:  # zero values such as 0001-01-01 overflow when padded
         return None
     return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 

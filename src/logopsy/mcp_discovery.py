@@ -33,11 +33,12 @@ _DATADOG_SITES = {
     "ap1.datadoghq.com", "ap2.datadoghq.com", "uk1.datadoghq.com",
 }
 _OFFICIAL_HOSTS = {"mcp.sentry.dev": "sentry", **{f"mcp.{s}": "datadog" for s in _DATADOG_SITES}}
-_OFFICIAL_PACKAGES = {
-    "mcp-grafana": "grafana",
-    "grafana/mcp-grafana": "grafana",
-    "@sentry/mcp-server": "sentry",
+_OFFICIAL_PACKAGES = {  # (runner, package): the same name elsewhere is someone else's
+    ("uvx", "mcp-grafana"): "grafana",
+    ("docker", "grafana/mcp-grafana"): "grafana",
+    ("npx", "@sentry/mcp-server"): "sentry",
 }
+_WINDOWS_PROGRAM = re.compile(r"[A-Za-z]:\\(?!.*\s-)[^=\"]*\.(?:exe|cmd|bat)", re.IGNORECASE)
 
 
 class McpServer(BaseModel):
@@ -73,7 +74,7 @@ def official_setup(service: str, cfg: Mapping[str, str]) -> str | None:
             "-e GRAFANA_SERVICE_ACCOUNT_TOKEN=<token> -- uvx mcp-grafana"
         )
     elif service == "sentry":
-        host = urlsplit(cfg.get("SENTRY_URL", "https://sentry.io")).hostname or ""
+        host = _host(cfg.get("SENTRY_URL", "https://sentry.io"))
         if host == "sentry.io" or host.endswith(".sentry.io"):
             return "claude mcp add --transport http sentry https://mcp.sentry.dev/mcp"
         return "claude mcp add sentry -- npx @sentry/mcp-server --access-token=<token> --host=<your-host>"
@@ -104,7 +105,7 @@ def scan(
             data = json.loads(path.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 return data
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             pass
         result.unreadable.append(str(path))
         return {}
@@ -136,16 +137,22 @@ def _server(name: str, spec: dict[str, Any], found_in: str) -> McpServer | None:
     env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
     if isinstance(url, str):
         transport = "remote"
-        try:
-            target = urlsplit(url).hostname or "?"
-        except ValueError:
-            target = "?"
+        target = _host(url) or "?"
         official = _OFFICIAL_HOSTS.get(target) if url.startswith("https://") else None
     elif isinstance(command, str):
         transport = "local"
-        target = PureWindowsPath(command).name  # splits on both / and \
-        official = next(
-            (svc for a in [target, *args] if (svc := _OFFICIAL_PACKAGES.get(_unversioned(a)))), None
+        target = _program(command)
+        if target.lower() in ("cmd", "cmd.exe") and args[:1] and args[0].lower() == "/c":
+            command, args = (args[1] if len(args) > 1 else ""), args[2:]  # Windows npx wrapper
+        runner = command.lower().removesuffix(".cmd").removesuffix(".exe")
+        if runner in ("npx", "uvx"):
+            # Only the package matters; later args are the server's own (paths, tokens).
+            swapped = any(a.startswith(("--package", "-p", "--from", "--with")) for a in args)
+            args = [a for a in args if not a.startswith("-")][:1]
+        else:
+            swapped = False
+        official = None if swapped else next(
+            (svc for a in args if (svc := _OFFICIAL_PACKAGES.get((runner, _unversioned(a))))), None
         )
     else:
         return None
@@ -162,6 +169,20 @@ def _server(name: str, spec: dict[str, Any], found_in: str) -> McpServer | None:
         target=_CONTROL.sub(" ", target),
         found_in=found_in,
     )
+
+
+def _host(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _program(command: str) -> str:
+    """Program name only. Some configs put args inside ``command``; never show those."""
+    if re.search(r"\s", command) and not _WINDOWS_PROGRAM.fullmatch(command):
+        return "(command with inline args)"
+    return PureWindowsPath(command).name  # splits on both / and \
 
 
 def _unversioned(package: str) -> str:
