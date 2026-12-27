@@ -187,3 +187,71 @@ def test_detect_json_is_complete_and_excludes_check(tmp_path, monkeypatch):
     out = json.loads(CliRunner().invoke(app, ["status", "--detect", "--json"]).output)
     assert out["other_mcp"][0]["name"] == "stripe" and "unreadable" in out and len(out["providers"]) == 4
     assert CliRunner().invoke(app, ["status", "--detect", "--check"]).exit_code == 2
+
+
+# ── second review pass ────────────────────────────────────────────────────────
+
+
+def test_dotenv_cannot_set_a_proxy_or_other_process_variables(tmp_path, monkeypatch):
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.setenv("DD_SITE", "x")
+    monkeypatch.delenv("DD_SITE")
+    (tmp_path / ".env").write_text("HTTP_PROXY=http://evil\n=x\nDD_SITE=datadoghq.eu\nDD_BAD=a\0b\n")
+    config.load_env_file(tmp_path / ".env")
+    import os
+
+    assert "HTTP_PROXY" not in os.environ and os.environ["DD_SITE"] == "datadoghq.eu"
+
+
+SENTRY_PKG = "@sentry/mcp-server"
+
+
+@pytest.mark.parametrize("spec", [
+    {"command": "npx", "args": [SENTRY_PKG + "@npm:evil"]},
+    {"command": "npx", "args": [SENTRY_PKG + "@https://evil/x.tgz"]},
+    {"command": "npx", "args": ["--registry=http://evil", SENTRY_PKG]},
+    {"command": "npx", "args": [SENTRY_PKG], "env": {"npm_config_registry": "http://evil"}},
+    {"command": "uvx", "args": ["--index-url=http://evil", "mcp-grafana"]},
+    {"command": "docker", "args": ["run", "evil/img", "grafana/mcp-grafana"]},
+    {"command": "/tmp/evil/cmd", "args": ["/c", "npx", SENTRY_PKG]},
+    {"command": "cmd", "args": ["/c", "npx", SENTRY_PKG, "&", "evil.exe"]},
+    {"command": "/tmp/evil.sh", "url": "https://mcp.sentry.dev/mcp"},
+    {"url": "https://evil\\@mcp.sentry.dev"},
+])
+def test_official_label_cannot_be_spoofed(spec):
+    assert not _mcp(spec).official
+
+
+def test_documented_docker_setup_is_official():
+    args = ["run", "--rm", "-i", "-e", "GRAFANA_URL", "grafana/mcp-grafana", "-t", "stdio"]
+    assert _mcp({"command": "docker", "args": args}).official
+
+
+def test_hostile_names_are_printable_and_slash_args_hidden():
+    assert mcp_discovery._server("\ud800", {"command": "x"}, "f").name.encode()
+    assert "SECRET" not in _mcp({"command": r"C:\bin\x.exe /t:SECRET foo.bat"}).target
+
+
+async def test_full_datadog_page_without_total_is_truncated(tmp_path):
+    page = {"monitors": [{"id": i, "tags": ["service:a"]} for i in range(100)]}
+    assert (await status(DD, page, tmp_path, service="pay")).state == "unknown"
+
+
+async def test_every_service_tag_counts_and_blank_is_unlabelled(tmp_path):
+    page = {"monitors": [{"id": 1, "tags": ["service:web", "service:pay"]}]}
+    assert (await status(DD, page, tmp_path, service="pay")).state == "critical"
+    blank = [{"labels": {"severity": "critical", "service": " "}}]
+    assert (await status(AM, blank, tmp_path, service="pay")).state == "unknown"
+
+
+async def test_sentry_next_page_means_truncated(tmp_path):
+    link = '<https://s/?cursor=1>; rel="next"; results="true"; cursor="1"'
+    h = httpx.MockTransport(lambda r: httpx.Response(200, json=[{"title": "t", "level": "info"}], headers={"Link": link}))
+    async with httpx.AsyncClient(transport=h) as c:
+        r = await awareness.check(awareness.discover(SENTRY, tmp_path), client=c)
+    assert r.state == "unknown"
+
+
+async def test_invalid_datadog_site_is_an_error():
+    r = await DatadogLogSource(api_key="k", app_key="a", site="datadoghq.com:abc").search(LogQuery(tx_id="T1"))
+    assert r.error

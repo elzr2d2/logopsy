@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -25,10 +24,10 @@ from pydantic import BaseModel, Field, field_validator
 from logopsy import mcp_discovery
 from logopsy.config import parse_env_file
 from logopsy.mcp_discovery import McpScan, McpServer
+from logopsy.models import clean_text
 
 Severity = Literal["critical", "error", "warn", "nodata"]
 _RANK: dict[str, int] = {"critical": 0, "error": 1, "warn": 2, "nodata": 3}
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 _LIMIT = 100
 _ALERT_PARAMS = {"active": "true", "silenced": "false", "inhibited": "false"}
 
@@ -47,7 +46,15 @@ class Signal(BaseModel):
     @classmethod
     def _printable(cls, v: str | None) -> str | None:
         # Alert text is remote input that ends up in a terminal.
-        return _CONTROL.sub(" ", v).strip() if v else v
+        return clean_text(v) if v else v
+
+    @field_validator("service")
+    @classmethod
+    def _named(cls, v: str) -> str:
+        return v or "unknown"
+
+    def is_for(self, service: str) -> bool:
+        return service.lower() in self.service.lower().split(", ")
 
 
     @field_validator("since")
@@ -149,14 +156,14 @@ class DatadogMonitors(Provider):
                     provider=self.name,
                     severity=severity,
                     title=m.get("name") or f"monitor {m['id']}",
-                    service=_tag(m.get("tags"), "service"),
+                    service=_services(m.get("tags")),
                     since=_epoch(m.get("last_triggered_ts")),
                     url=f"https://app.{site}/monitors/{m['id']}",
                 )
                 for m in monitors
             ]
             total = (data.get("metadata") or {}).get("total_count", len(monitors))
-            return Fetched(signals, total, total > len(monitors))
+            return Fetched(signals, total, total > len(monitors) or len(monitors) >= _LIMIT)
 
         parts = await asyncio.gather(
             by_status("alert", "critical"), by_status("warn", "warn"), by_status('"no data"', "nodata")
@@ -209,12 +216,14 @@ class Sentry(Provider):
 
     async def fetch(self, http, minutes):
         base = self.cfg.get("SENTRY_URL", "https://sentry.io").rstrip("/")
-        issues = await _get(
+        resp = await _request(
             http,
             f"{base}/api/0/organizations/{self.cfg['SENTRY_ORG']}/issues/",
             {"Authorization": f"Bearer {self.cfg['SENTRY_AUTH_TOKEN']}"},
             {"query": f"is:unresolved lastSeen:-{minutes}m", "sort": "date", "limit": _LIMIT},
         )
+        issues = _list(resp.json())
+        more = resp.links.get("next", {}).get("results") == "true"
         signals = [
             Signal(
                 provider=self.name,
@@ -225,11 +234,10 @@ class Sentry(Provider):
                 since=i.get("firstSeen"),
                 url=i.get("permalink"),
             )
-            for i in _list(issues)
+            for i in issues
             if i.get("level") not in ("info", "debug", "sample")
         ]
-        # Only the first page is read; a full one means there may be more.
-        return Fetched(signals, len(signals), len(issues) >= _LIMIT)
+        return Fetched(signals, len(signals), more or len(issues) >= _LIMIT)  # first page only
 
 
 PROVIDERS: tuple[type[Provider], ...] = (DatadogMonitors, Grafana, Alertmanager, Sentry)
@@ -266,7 +274,7 @@ async def check(
             await http.aclose()
 
     everything = [s for st in statuses for s in st.signals]
-    signals = [s for s in everything if not service or s.service.lower() == service.lower()]
+    signals = [s for s in everything if not service or s.is_for(service)]
     signals.sort(key=lambda s: (_RANK[s.severity], s.service, s.title))
     connected = [st for st in statuses if st.connected]
     failed = [st.name for st in connected if st.error]
@@ -329,10 +337,16 @@ async def _run(provider: Provider, http: httpx.AsyncClient, minutes: int, mcp: M
     return status
 
 
-async def _get(http: httpx.AsyncClient, url: str, headers: dict[str, str], params: dict[str, Any]) -> Any:
+async def _request(
+    http: httpx.AsyncClient, url: str, headers: dict[str, str], params: dict[str, Any]
+) -> httpx.Response:
     resp = await http.get(url, headers=headers, params=params)
     resp.raise_for_status()
-    return resp.json()
+    return resp
+
+
+async def _get(http: httpx.AsyncClient, url: str, headers: dict[str, str], params: dict[str, Any]) -> Any:
+    return (await _request(http, url, headers, params)).json()
 
 
 def _list(value: Any) -> list:
@@ -362,8 +376,9 @@ def _severity(label: str | None) -> Severity:
     return "warn" if v in ("warning", "warn", "info", "none", "low") else "error"
 
 
-def _tag(tags: list[str] | None, key: str) -> str:
-    return next((t.split(":", 1)[1] for t in tags or [] if t.startswith(f"{key}:")), "unknown")
+def _services(tags: list[str] | None) -> str:
+    """Every ``service:`` tag, comma-separated: a monitor can cover several."""
+    return ", ".join(t.split(":", 1)[1] for t in tags or [] if t.startswith("service:"))
 
 
 def _epoch(value: float | None) -> datetime | None:

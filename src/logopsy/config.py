@@ -29,9 +29,14 @@ def parse_env_file(path: Path) -> dict[str, str]:
 
 
 def load_env_file(path: Path) -> None:
-    """Populate ``os.environ`` from a ``.env`` file without overriding existing vars."""
+    """Populate ``os.environ`` from a ``.env`` file without overriding existing vars.
+
+    Only the variables the log adapters read (``DD_*``). Anything else, such as
+    ``HTTP_PROXY`` from a cloned repo, could reroute requests that carry tokens.
+    """
     for key, val in parse_env_file(path).items():
-        os.environ.setdefault(key, val)
+        if key.startswith("DD_") and "\0" not in key + val:
+            os.environ.setdefault(key, val)
 
 
 def find_autopsy_dir(start: Path | None = None) -> Path | None:

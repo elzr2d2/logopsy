@@ -8,6 +8,7 @@ never has to know which backend produced the data.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
@@ -17,6 +18,14 @@ from pydantic import BaseModel, Field
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
+def clean_text(text: str) -> str:
+    """Make remote or config text safe to print: no control codes, no lone surrogates."""
+    return _CONTROL.sub(" ", text.encode("utf-8", "replace").decode()).strip()
 
 
 class LogLevel(str, Enum):

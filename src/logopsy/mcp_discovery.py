@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+from logopsy.models import clean_text
 
 SERVICES = ("datadog", "grafana", "alertmanager", "sentry")
 
@@ -38,7 +38,7 @@ _OFFICIAL_PACKAGES = {  # (runner, package): the same name elsewhere is someone 
     ("docker", "grafana/mcp-grafana"): "grafana",
     ("npx", "@sentry/mcp-server"): "sentry",
 }
-_WINDOWS_PROGRAM = re.compile(r"[A-Za-z]:\\(?!.*\s-)[^=\"]*\.(?:exe|cmd|bat)", re.IGNORECASE)
+_WINDOWS_PROGRAM = re.compile(r"[A-Za-z]:\\(?!.*\s-)[^=/\"]*\.(?:exe|cmd|bat)", re.IGNORECASE)
 
 
 class McpServer(BaseModel):
@@ -133,27 +133,21 @@ def scan(
 
 def _server(name: str, spec: dict[str, Any], found_in: str) -> McpServer | None:
     url, command = spec.get("url"), spec.get("command")
-    args = [a for a in spec.get("args") or [] if isinstance(a, str)] if isinstance(spec.get("args"), list) else []
-    env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
-    if isinstance(url, str):
-        transport = "remote"
-        target = _host(url) or "?"
-        official = _OFFICIAL_HOSTS.get(target) if url.startswith("https://") else None
-    elif isinstance(command, str):
-        transport = "local"
-        target = _program(command)
-        if target.lower() in ("cmd", "cmd.exe") and args[:1] and args[0].lower() == "/c":
+    args = [a for a in spec["args"] if isinstance(a, str)] if isinstance(spec.get("args"), list) else []
+    env = spec["env"] if isinstance(spec.get("env"), dict) else {}
+    official = None
+    if isinstance(command, str):  # checked first: a client given both may run the command
+        transport, target = "local", _program(command)
+        if command.lower() in ("cmd", "cmd.exe") and args and args[0].lower() == "/c":
             command, args = (args[1] if len(args) > 1 else ""), args[2:]  # Windows npx wrapper
-        runner = command.lower().removesuffix(".cmd").removesuffix(".exe")
-        if runner in ("npx", "uvx"):
-            # Only the package matters; later args are the server's own (paths, tokens).
-            swapped = any(a.startswith(("--package", "-p", "--from", "--with")) for a in args)
+        official = None if url else _official_package(command, args, env)
+        if command in ("npx", "uvx"):
+            # Later args are the server's own (paths, tokens) and say nothing about it.
             args = [a for a in args if not a.startswith("-")][:1]
-        else:
-            swapped = False
-        official = None if swapped else next(
-            (svc for a in args if (svc := _OFFICIAL_PACKAGES.get((runner, _unversioned(a))))), None
-        )
+    elif isinstance(url, str):
+        transport, target = "remote", _host(url) or "?"
+        if url.startswith("https://") and "\\" not in url:
+            official = _OFFICIAL_HOSTS.get(target)
     else:
         return None
     # Env variable *names* are a strong hint (GRAFANA_URL); values are never read.
@@ -162,13 +156,37 @@ def _server(name: str, spec: dict[str, Any], found_in: str) -> McpServer | None:
     if service is None and {"DD_API_KEY", "DD_APP_KEY"} & set(env):
         service = "datadog"
     return McpServer(
-        name=_CONTROL.sub(" ", name),
+        name=clean_text(name),
         service=service,
         official=official is not None,
         transport=transport,
-        target=_CONTROL.sub(" ", target),
-        found_in=found_in,
+        target=clean_text(target),
+        found_in=clean_text(found_in),
     )
+
+
+def _official_package(command: str, args: list[str], env: Mapping[str, Any]) -> str | None:
+    """Service whose vendor's package this runs, for the vendors' documented forms only.
+
+    An allow-list on purpose: any unknown flag, registry or version spec could
+    swap the code behind a trusted name, so it falls back to "custom".
+    """
+    if any(re.search("registry|index|npm_config|^uv_", k, re.IGNORECASE) for k in env):
+        return None
+    if any(re.search(r"[&|<>^]", a) for a in args):  # `cmd /c` would treat these as syntax
+        return None
+    rest = list(args)
+    if command == "docker":
+        if rest[:1] != ["run"]:
+            return None
+        rest = rest[1:]
+        while rest and rest[0] in ("--rm", "-i", "-e"):
+            rest = rest[2 if rest[0] == "-e" else 1 :]
+    elif command == "npx":
+        while rest and rest[0] in ("-y", "--yes"):
+            rest = rest[1:]
+    package = re.fullmatch(r"(@?[\w./-]+?)(?:[@:](?:latest|v?\d[\w.-]*))?", rest[0]) if rest else None
+    return _OFFICIAL_PACKAGES.get((command, package[1])) if package else None
 
 
 def _host(url: str) -> str:
@@ -183,13 +201,6 @@ def _program(command: str) -> str:
     if re.search(r"\s", command) and not _WINDOWS_PROGRAM.fullmatch(command):
         return "(command with inline args)"
     return PureWindowsPath(command).name  # splits on both / and \
-
-
-def _unversioned(package: str) -> str:
-    """``@sentry/mcp-server@latest`` -> ``@sentry/mcp-server``; ``img:tag`` -> ``img``."""
-    head, sep, _ = package[1:].partition("@")
-    package = package[:1] + head if sep else package
-    return package.split(":", 1)[0]
 
 
 def _managed_path() -> Path:

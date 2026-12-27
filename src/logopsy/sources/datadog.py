@@ -164,7 +164,7 @@ class DatadogLogSource(LogSource):
                 deep_link=self.deep_link(query),
                 error=f"Datadog API HTTP {e.response.status_code}",
             )
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
             return LogSearchResult(
                 source=self.name,
                 query=dd_query,
