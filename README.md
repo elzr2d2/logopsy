@@ -77,6 +77,29 @@ logopsy dashboard                     # open in browser
 logopsy dashboard --no-open --out cc.html   # CI artifact
 ```
 
+### System status
+
+`logopsy status` answers "what is broken right now?" across every service it can
+find credentials for. No setup command: it looks in the shell environment, then in
+the nearest `.env` up to the git root.
+
+| Service | Variables | Reads |
+|---|---|---|
+| Datadog | `DD_API_KEY` + `DD_APP_KEY` (`DD_SITE`) | monitors in Alert / Warn / No Data |
+| Grafana | `GRAFANA_URL` + `GRAFANA_TOKEN` | firing alerts |
+| Alertmanager | `ALERTMANAGER_URL` (`ALERTMANAGER_TOKEN`) | firing alerts |
+| Sentry | `SENTRY_AUTH_TOKEN` + `SENTRY_ORG` (`SENTRY_URL`) | unresolved issues seen in the window |
+
+```bash
+logopsy status --detect       # what was found, and where; no network calls
+logopsy status                # verdict + active signals, worst first
+logopsy status --check        # CI gate: exit 0 ok, 1 firing, 3 unknown
+```
+
+A service that cannot be reached makes the verdict `unknown`, never `ok`. All
+variables of one service must come from the same place, so a `.env` in a cloned
+repo cannot redirect a token held in your shell. Everything is read-only.
+
 ## MCP server
 
 ```bash
@@ -93,7 +116,7 @@ Register in Cursor / Claude Desktop (`mcp.json`):
 }
 ```
 
-Tools exposed: `logopsy_list_sources`, `logopsy_search_logs`,
+Tools exposed: `logopsy_status`, `logopsy_list_sources`, `logopsy_search_logs`,
 `logopsy_correlate`, `logopsy_autopsy`.
 
 ## Adding a log source

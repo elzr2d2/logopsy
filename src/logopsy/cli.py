@@ -1,5 +1,6 @@
 """logopsy CLI — thin Typer shell over logopsy.service.
 
+    logopsy status
     logopsy sources
     logopsy search --source datadog --trace 1234567890123456789 --minutes 30
     logopsy trace 1234567890123456789
@@ -71,6 +72,36 @@ def sources(json_out: bool = typer.Option(False, "--json", help="Emit JSON.")) -
         mark = "✓" if c.configured else "✗"
         detail = "" if c.configured else f"  ({c.detail})"
         typer.echo(f"  {mark} {c.name}{detail}")
+
+
+@app.command()
+def status(
+    minutes: int = typer.Option(60, "--minutes", "-m", min=1, help="Look-back for event-based services (Sentry)."),
+    service_name: str = typer.Option(None, "--service", help="Only show signals for this service."),
+    detect: bool = typer.Option(False, "--detect", help="Show what was auto-detected; no network calls."),
+    check: bool = typer.Option(False, "--check", help="Exit 1 if anything is firing, 3 if state is unknown."),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """What is broken right now, across every auto-detected service."""
+    from logopsy import awareness
+
+    providers = awareness.discover()
+    if detect:
+        rows = [p.connection() for p in providers]
+        if json_out:
+            typer.echo(json.dumps([r.model_dump() for r in rows], indent=2))
+            return
+        for r in rows:
+            mark = "✓" if r.connected else "✗"
+            typer.echo(f"  {mark} {r.name}  ({r.origin if r.connected else r.detail})")
+        return
+    result = asyncio.run(awareness.check(providers, minutes=minutes, service=service_name))
+    if json_out:
+        _emit(result, True)
+    else:
+        _print_status(result)
+    if check:
+        raise typer.Exit(awareness.exit_code(result))
 
 
 @app.command()
@@ -238,6 +269,24 @@ def dashboard(
 
 
 # ── pretty printers ───────────────────────────────────────────────────────────
+
+
+def _print_status(r) -> None:
+    colors = {"ok": "green", "degraded": "yellow", "critical": "red", "unknown": "magenta"}
+    typer.secho(f"{r.state.upper()}  {r.summary}", fg=colors[r.state], bold=True)
+    for p in r.providers:
+        if not p.connected:
+            continue
+        if p.error:
+            typer.secho(f"  ! {p.name}: {p.error}", fg="magenta")
+        else:
+            more = f" (showing {len(p.signals)} of {p.total})" if p.total > len(p.signals) else ""
+            typer.echo(f"  ✓ {p.name}: {p.total} active{more}")
+    for s in r.signals:
+        since = f"  since {s.since:%Y-%m-%d %H:%M}Z" if s.since else ""
+        typer.echo(f"  [{s.severity}] {s.service}: {s.title}{since}  ({s.provider})")
+        if s.url:
+            typer.echo(f"      {s.url}")
 
 
 def _print_search(r: LogSearchResult) -> None:

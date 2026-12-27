@@ -7,6 +7,7 @@ Run over stdio (the transport Cursor / Claude Desktop use):
     python -m logopsy.mcp_server
 
 Tools:
+    logopsy_status         — what is firing now across auto-detected services
     logopsy_list_sources   — which backends are registered and configured
     logopsy_search_logs    — single-source query (text / trace / tx / raw)
     logopsy_correlate      — fan a trace or tx id across all configured sources
@@ -24,7 +25,7 @@ from typing import Any
 
 from logopsy.autopsy import AutopsyArtifactsMissing
 from logopsy.config import build_registry, find_autopsy_dir
-from logopsy import service
+from logopsy import awareness, service
 
 
 def _parse_at(at: str | None) -> datetime | None:
@@ -52,6 +53,14 @@ def build_server():
     def logopsy_list_sources() -> list[dict[str, Any]]:
         """List every registered log source and whether it is configured."""
         return [c.model_dump() for c in service.list_sources(registry)]
+
+    @mcp.tool()
+    async def logopsy_status(minutes: int = 60, service: str | None = None) -> dict[str, Any]:
+        """What is broken right now across every auto-detected service (Datadog,
+        Grafana, Alertmanager, Sentry). Call before digging into logs. ``state`` is
+        "unknown" when a service could not be reached: that is not "ok"."""
+        result = await awareness.check(awareness.discover(), minutes=minutes, service=service)
+        return result.model_dump(mode="json")
 
     @mcp.tool()
     async def logopsy_search_logs(

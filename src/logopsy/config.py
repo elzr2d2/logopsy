@@ -14,16 +14,23 @@ from logopsy.sources.base import SourceRegistry
 from logopsy.sources.datadog import DatadogLogSource
 
 
-def load_env_file(path: Path) -> None:
-    """Populate ``os.environ`` from a ``.env`` file without overriding existing vars."""
+def parse_env_file(path: Path) -> dict[str, str]:
+    """Read ``KEY=value`` pairs from a ``.env`` file. Missing file -> empty dict."""
     if not path.is_file():
-        return
+        return {}
+    out: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, val = line.partition("=")
-        key, val = key.strip(), val.strip().strip("\"'")
+        out.setdefault(key.strip(), val.strip().strip("\"'"))
+    return out
+
+
+def load_env_file(path: Path) -> None:
+    """Populate ``os.environ`` from a ``.env`` file without overriding existing vars."""
+    for key, val in parse_env_file(path).items():
         os.environ.setdefault(key, val)
 
 

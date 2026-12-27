@@ -60,6 +60,11 @@ mcp_server.py ┘                                        ▲
   `derive_findings` ported from `autopsy-run.js` — edit those to change what counts as
   a "finding".
 
+- **`awareness.py`** — `logopsy status`: auto-detects services from env/.env and
+  merges their firing alerts into one verdict. Separate seam from `LogSource`
+  (alerts, not logs). Rules: `fetch()` errors become `.error`, and any error or no
+  connected service makes the verdict `unknown`, never `ok`.
+
 - **`service.py`** — the only place with business logic. CLI and MCP are thin shells
   over it. Every function takes an explicit `SourceRegistry` (no global state) so it
   is testable with a fake source.
