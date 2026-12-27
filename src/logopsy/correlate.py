@@ -18,6 +18,7 @@ from logopsy.models import (
     LogRecord,
     LogSearchResult,
     TimeWindow,
+    clean_text,
 )
 from logopsy.sources.base import SourceRegistry
 
@@ -139,19 +140,28 @@ def derive_findings(
         )
 
     failed = [f"{r.source} ({r.error})" for r in per_source or [] if r.error]
-    if not findings:
-        if errors:
-            findings.append("Generic server error — see the log timeline for the stack trace.")
-        elif per_source == []:
-            findings.append(
-                "No log source is configured, so nothing was searched. Run `logopsy sources`."
-            )
-        elif any(r.truncated for r in per_source or []):
-            findings.append(
-                "No errors among the newest logs, but older ones were not read — narrow the window."
-            )
-        elif not failed:
-            findings.append("No error-level logs found in window — widen the time window or check the id.")
+    truncated = any(r.truncated for r in per_source or [])
+    total = sum(r.total for r in per_source or [])
+    if errors:
+        first = errors[0]  # callers pass errors oldest first
+        message = clean_text(first.message)
+        message = message[:200] + "…" if len(message) > 200 else message
+        findings.append(f"First error came from **{first.service}**: {message}")
+        if truncated:
+            findings.append("The failure may start earlier: older logs were not read — narrow the window.")
+    elif per_source == []:
+        findings.append("No log source is configured, so nothing was searched. Run `logopsy sources`.")
+    elif truncated:
+        findings.append(
+            "No errors among the newest logs, but older ones were not read — narrow the window."
+        )
+    elif not failed and total:
+        findings.append(
+            f"No error-level logs among {total} log line{'s' if total > 1 else ''}. The cause may be a "
+            "slow call or a missing step: compare with a request that worked."
+        )
+    elif not failed:
+        findings.append("No error-level logs found in window — widen the time window or check the id.")
     if failed:
         findings.append(f"Logs incomplete, could not query: {', '.join(failed)}.")
     return findings

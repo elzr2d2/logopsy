@@ -167,6 +167,7 @@ class LogSearchResult(BaseModel):
                 tx_ids.add(r.tx_id)
             if r.level in (LogLevel.ERROR, LogLevel.CRITICAL):
                 errors.append(r)
+        errors.sort(key=lambda r: (r.timestamp is None, r.timestamp))
         return cls(
             source=source,
             query=query,
@@ -177,7 +178,7 @@ class LogSearchResult(BaseModel):
             levels=levels,
             trace_ids=sorted(trace_ids),
             tx_ids=sorted(tx_ids),
-            errors=errors[:20],
+            errors=errors[:20],  # oldest first: the cap must not drop where it started
             deep_link=deep_link,
         )
 
