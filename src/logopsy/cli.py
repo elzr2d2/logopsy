@@ -237,18 +237,10 @@ def autopsy(
 
 def _enrich_clusters(reg, report, minutes: int) -> list:
     """Re-correlate each cluster's id across configured sources (None when no id)."""
-    correlations = []
-    for cluster in report.clusters:
-        if cluster.correlation_id:
-            correlations.append(asyncio.run(service.correlate_id(
-                reg,
-                tx_id=cluster.tx_id,
-                trace_id=None if cluster.tx_id else cluster.trace_id,
-                minutes=minutes,
-            )))
-        else:
-            correlations.append(None)
-    return correlations
+    return [
+        asyncio.run(service.correlate_cluster(reg, report, cluster, minutes=minutes))
+        for cluster in report.clusters
+    ]
 
 
 @app.command()

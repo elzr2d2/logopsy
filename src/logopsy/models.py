@@ -201,6 +201,15 @@ class AutopsyCluster(BaseModel):
         return self.tx_id or self.trace_id
 
 
+def _parse_iso(value: str | None) -> datetime | None:
+    """ISO timestamp as aware UTC-comparable datetime; None if absent or malformed."""
+    try:
+        at = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 class AutopsyReport(BaseModel):
     generatedAt: str | None = None
     sinceMinutes: int | None = None
@@ -208,6 +217,21 @@ class AutopsyReport(BaseModel):
     clusterCount: int = 0
     datadogQueried: bool = False
     clusters: list[AutopsyCluster] = Field(default_factory=list)
+
+    def window_for(self, cluster: AutopsyCluster, minutes: int = 15) -> TimeWindow:
+        """When ``cluster`` failed, padded like ``TimeWindow.around``.
+
+        Without capture times, falls back to the whole run, then to "just now".
+        """
+        times = [t for test in cluster.tests if (t := _parse_iso(test.capturedAt))]
+        if times:
+            return TimeWindow(
+                start=TimeWindow.around(min(times), minutes).start,
+                end=TimeWindow.around(max(times), minutes).end,
+            )
+        if generated := _parse_iso(self.generatedAt):
+            return TimeWindow.around(generated, max(minutes, self.sinceMinutes or 0))
+        return TimeWindow.last(minutes)
 
 
 class CorrelationResult(BaseModel):

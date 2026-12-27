@@ -14,6 +14,7 @@ from logopsy import autopsy as autopsy_reader
 from logopsy import history as history_store
 from logopsy.correlate import correlate, derive_findings
 from logopsy.models import (
+    AutopsyCluster,
     AutopsyReport,
     CorrelationResult,
     LogQuery,
@@ -70,6 +71,24 @@ async def correlate_id(
     return await correlate(registry, trace_id=trace_id, tx_id=tx_id, window=window)
 
 
+async def correlate_cluster(
+    registry: SourceRegistry,
+    report: AutopsyReport,
+    cluster: AutopsyCluster,
+    *,
+    minutes: int = 15,
+) -> CorrelationResult | None:
+    """Correlate a cluster's id around the time it failed (None when it has no id)."""
+    if not cluster.correlation_id:
+        return None
+    return await correlate(
+        registry,
+        tx_id=cluster.tx_id,
+        trace_id=None if cluster.tx_id else cluster.trace_id,
+        window=report.window_for(cluster, minutes),
+    )
+
+
 def load_autopsy(autopsy_dir: Path) -> AutopsyReport:
     """Load the last autopsy report and snapshot it into run history.
 
@@ -109,14 +128,11 @@ async def autopsy_summary(
             "trace_id": cluster.trace_id,
             "tests_affected": len(cluster.tests),
         }
-        if enrich and cluster.correlation_id:
-            corr = await correlate_id(
-                registry,
-                tx_id=cluster.tx_id,
-                trace_id=None if cluster.tx_id else cluster.trace_id,
-                minutes=minutes,
+        corr = await correlate_cluster(registry, report, cluster, minutes=minutes) if enrich else None
+        if corr:
+            entry["findings"] = derive_findings(
+                corr.merged_errors, status=cluster.status, per_source=corr.per_source
             )
-            entry["findings"] = derive_findings(corr.merged_errors, status=cluster.status)
             entry["services"] = corr.merged_services
         summary["clusters"].append(entry)
     return summary

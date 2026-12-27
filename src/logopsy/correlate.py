@@ -59,7 +59,7 @@ async def correlate(
         merged_errors.extend(r.errors)
 
     merged_errors = _dedupe_errors(merged_errors)
-    findings = derive_findings(merged_errors, status=None)
+    findings = derive_findings(merged_errors, status=None, per_source=results)
 
     return CorrelationResult(
         correlation_id=corr_id or "",
@@ -118,8 +118,17 @@ _RULES: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
-def derive_findings(errors: list[LogRecord], *, status: int | None) -> list[str]:
-    """Turn an error timeline into human-readable findings. Pure; no I/O."""
+def derive_findings(
+    errors: list[LogRecord],
+    *,
+    status: int | None,
+    per_source: list[LogSearchResult] | None = None,
+) -> list[str]:
+    """Turn an error timeline into human-readable findings. Pure; no I/O.
+
+    Pass ``per_source`` so a source that failed, or having none at all, is
+    reported as such instead of as an absence of errors.
+    """
     all_msg = "\n".join(e.message for e in errors)
     findings = [text for pattern, text in _RULES if pattern.search(all_msg)]
 
@@ -129,11 +138,18 @@ def derive_findings(errors: list[LogRecord], *, status: int | None) -> list[str]
             "server error (should be 401)."
         )
 
+    failed = [f"{r.source} ({r.error})" for r in per_source or [] if r.error]
     if not findings:
         if errors:
             findings.append("Generic server error — see the log timeline for the stack trace.")
-        else:
+        elif per_source == []:
+            findings.append(
+                "No log source is configured, so nothing was searched. Run `logopsy sources`."
+            )
+        elif not failed:
             findings.append("No error-level logs found in window — widen the time window or check the id.")
+    if failed:
+        findings.append(f"Logs incomplete, could not query: {', '.join(failed)}.")
     return findings
 
 
