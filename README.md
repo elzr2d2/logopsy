@@ -1,5 +1,10 @@
 # logopsy
 
+> **Status: frozen (Dec 2026).** Working and tested, not actively developed.
+> On 17 recorded code faults from a public dataset, it names the failing service in 10
+> (0 before the last change). Slow requests are mostly out of its reach. Untested against
+> live Datadog, Grafana and Sentry accounts.
+
 **Log autopsy across any observability backend.** Correlate test-run failures with
 backend logs — Datadog today, Loki / ELK / CloudWatch tomorrow — from one shared
 core, exposed as both a **CLI** and an **MCP server**.

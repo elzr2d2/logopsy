@@ -2,7 +2,7 @@
 
 Ports the logic of the Node ``.claude/hooks/datadog-query.js`` (Logs Search API
 v2, the tx/trace query builders, and the ``summarize`` rollup including the
-upstream "error headers from upstream" goldmine line) onto the generic
+"error headers from upstream" goldmine line) onto the generic
 ``LogSource`` interface.
 
 Env:
@@ -29,7 +29,7 @@ from logopsy.models import (
 )
 from logopsy.sources.base import LogSource
 
-_ERROR_HEADERS_RE = re.compile(r"error headers from upstream:\s*\{([^}]+)\}", re.IGNORECASE)
+_ERROR_HEADERS_RE = re.compile(r"error headers from [\w-]+:\s*\{([^}]+)\}", re.IGNORECASE)
 _PAIR_RE = re.compile(r"([\w.\-]+)=\[([^\]]*)\]")
 
 
@@ -214,7 +214,7 @@ class DatadogLogSource(LogSource):
 
         tx_id = inner.get("x-global-transaction-id") or inner.get("x_global_transaction_id")
         trace_id = inner.get("trace_id")
-        # The upstream header line is the canonical fallback for both ids.
+        # The error-headers line is the canonical fallback for both ids.
         upstream = parse_error_headers(message)
         if upstream:
             tx_id = tx_id or upstream.get("x-global-transaction-id")

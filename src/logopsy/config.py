@@ -8,6 +8,7 @@ A tiny ``.env`` loader is included so the tool behaves like the Node spine
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from logopsy.sources.base import SourceRegistry
@@ -33,8 +34,19 @@ def load_env_file(path: Path) -> None:
 
     Only the variables the log adapters read (``DD_*``). Anything else, such as
     ``HTTP_PROXY`` from a cloned repo, could reroute requests that carry tokens.
+    For the same reason a ``.env`` is ignored when the shell already holds a Datadog
+    key: its ``DD_SITE`` would decide where that key is sent.
     """
-    for key, val in parse_env_file(path).items():
+    values = parse_env_file(path)
+    if os.environ.get("DD_API_KEY") or os.environ.get("DD_APP_KEY"):
+        if any(values.get(k) and k not in os.environ for k in ("DD_API_KEY", "DD_APP_KEY", "DD_SITE")):
+            print(
+                f"logopsy: ignoring DD_* in {path}, the shell already sets Datadog keys. "
+                "Set all of them in one place.",
+                file=sys.stderr,
+            )
+        return
+    for key, val in values.items():
         if key.startswith("DD_") and "\0" not in key + val:
             os.environ.setdefault(key, val)
 

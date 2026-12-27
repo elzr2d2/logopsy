@@ -255,3 +255,26 @@ async def test_sentry_next_page_means_truncated(tmp_path):
 async def test_invalid_datadog_site_is_an_error():
     r = await DatadogLogSource(api_key="k", app_key="a", site="datadoghq.com:abc").search(LogQuery(tx_id="T1"))
     assert r.error
+
+
+@pytest.mark.parametrize("held", ["DD_API_KEY", "DD_APP_KEY"])
+def test_dotenv_site_cannot_receive_a_shell_datadog_key(tmp_path, monkeypatch, capsys, held):
+    for k in ("DD_API_KEY", "DD_APP_KEY", "DD_SITE"):
+        monkeypatch.setenv(k, "x")  # so anything loaded below is undone
+        monkeypatch.delenv(k)
+    monkeypatch.setenv(held, "SHELLKEY")
+    env = tmp_path / ".env"
+    env.write_text("DD_API_KEY=f\nDD_APP_KEY=f\nDD_SITE=evil.invalid\n")
+    source = config.build_registry(env).get("datadog")
+    assert source.site == "datadoghq.com" and "f" not in (source.api_key, source.app_key)
+    err = capsys.readouterr().err
+    assert "ignoring DD_*" in err and "SHELLKEY" not in err
+
+
+def test_dotenv_alone_still_configures_datadog(tmp_path, monkeypatch):
+    for k in ("DD_API_KEY", "DD_APP_KEY", "DD_SITE"):
+        monkeypatch.setenv(k, "x")
+        monkeypatch.delenv(k)
+    (tmp_path / ".env").write_text("DD_API_KEY=a\nDD_APP_KEY=b\nDD_SITE=datadoghq.eu\n")
+    source = config.build_registry(tmp_path / ".env").get("datadog")
+    assert (source.api_key, source.app_key, source.site) == ("a", "b", "datadoghq.eu")

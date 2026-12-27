@@ -117,8 +117,7 @@ mcp_server.py ┘                                        ▲
   returns 0 results.
 - `parse_error_headers()` extracts the `error headers from upstream: { ... }` line
   — the domain root-cause goldmine carrying `x-ibm-client-id` (empty `[]` == config
-  gap), `x-global-transaction-id`, etc. This is domain-specific to the upstream
-  automation being autopsied.
+  gap), `x-global-transaction-id`, etc. This is specific to the kind of gateway it was first built for.
 
 ## Project automation (.claude/)
 
