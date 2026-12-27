@@ -102,6 +102,7 @@ def test_cli_detect_hides_values_and_check_exits_3(tmp_path, monkeypatch):
         for k in cls.required + cls.optional:
             monkeypatch.delenv(k, raising=False)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     assert CliRunner().invoke(app, ["status", "--check"]).exit_code == 3
     monkeypatch.setenv("DD_API_KEY", "supersecret")
     monkeypatch.setenv("DD_APP_KEY", "supersecret")

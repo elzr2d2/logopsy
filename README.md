@@ -96,6 +96,13 @@ logopsy status                # verdict + active signals, worst first
 logopsy status --check        # CI gate: exit 0 ok, 1 firing, 3 unknown
 ```
 
+`--detect` also reports MCP servers per service: ones already configured (project,
+user or company-managed config of Claude Code, Claude Desktop, Cursor and VS Code),
+marked `official` or `custom`, and otherwise the command that adds the vendor's
+official one. logopsy never launches or contacts them; it prints no args, env or
+headers. The verdict uses API credentials only, so a service reachable just through
+MCP is listed as not checked.
+
 A service that cannot be reached makes the verdict `unknown`, never `ok`. All
 variables of one service must come from the same place, so a `.env` in a cloned
 repo cannot redirect a token held in your shell. Everything is read-only.

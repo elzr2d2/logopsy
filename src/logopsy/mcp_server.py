@@ -58,8 +58,13 @@ def build_server():
     async def logopsy_status(minutes: int = 60, service: str | None = None) -> dict[str, Any]:
         """What is broken right now across every auto-detected service (Datadog,
         Grafana, Alertmanager, Sentry). Call before digging into logs. ``state`` is
-        "unknown" when a service could not be reached: that is not "ok"."""
-        result = await awareness.check(awareness.discover(), minutes=minutes, service=service)
+        "unknown" when a service could not be reached: that is not "ok".
+
+        A provider with ``connected: false`` but entries in ``mcp`` was not checked
+        here. If that MCP server is already available to you, query it directly."""
+        result = await awareness.check(
+            awareness.discover(), minutes=minutes, service=service, mcp=awareness.discover_mcp()
+        )
         return result.model_dump(mode="json")
 
     @mcp.tool()

@@ -22,7 +22,9 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
+from logopsy import mcp_discovery
 from logopsy.config import parse_env_file
+from logopsy.mcp_discovery import McpScan, McpServer
 
 Severity = Literal["critical", "error", "warn", "nodata"]
 _RANK: dict[str, int] = {"critical": 0, "error": 1, "warn": 2, "nodata": 3}
@@ -55,6 +57,8 @@ class ProviderStatus(BaseModel):
     detail: str | None = None
     error: str | None = None
     total: int = 0
+    mcp: list[McpServer] = Field(default_factory=list)  # already configured here
+    official_mcp: str | None = None  # how to add the vendor's own server
     signals: list[Signal] = Field(default_factory=list, exclude=True)
 
 
@@ -64,6 +68,7 @@ class SystemStatus(BaseModel):
     checked_at: datetime
     providers: list[ProviderStatus]
     signals: list[Signal]
+    other_mcp: list[McpServer] = Field(default_factory=list)  # not matched to a service
 
 
 class Provider(ABC):
@@ -86,12 +91,19 @@ class Provider(ABC):
                 self.cfg = {k: values[k] for k in keys if values.get(k)}
                 break
 
-    def connection(self) -> ProviderStatus:
+    def connection(self, mcp: McpScan | None = None) -> ProviderStatus:
+        status = ProviderStatus(
+            name=self.name,
+            mcp=mcp.for_service(self.name) if mcp else [],
+            official_mcp=mcp_discovery.official_setup(self.name, self.cfg),
+        )
         missing = [k for k in self.required if k not in self.cfg]
-        if not missing:
-            return ProviderStatus(name=self.name, connected=True, origin=self.origin)
-        where = f" in {self.origin}" if self.origin else ""
-        return ProviderStatus(name=self.name, detail=f"not set{where}: {', '.join(missing)}")
+        if missing:
+            where = f" in {self.origin}" if self.origin else ""
+            status.detail = f"not set{where}: {', '.join(missing)}"
+        else:
+            status.connected, status.origin = True, self.origin
+        return status
 
     @abstractmethod
     async def fetch(self, http: httpx.AsyncClient, minutes: int) -> tuple[list[Signal], int]:
@@ -209,17 +221,23 @@ def discover(env: Mapping[str, str] | None = None, start: Path | None = None) ->
     return [cls(sources) for cls in PROVIDERS]
 
 
+def discover_mcp(start: Path | None = None) -> McpScan:
+    """MCP servers configured for this project, this user, or company-wide."""
+    return mcp_discovery.scan(_project_dirs(start or Path.cwd()))
+
+
 async def check(
     providers: list[Provider],
     *,
     minutes: int = 60,
     service: str | None = None,
     client: httpx.AsyncClient | None = None,
+    mcp: McpScan | None = None,
 ) -> SystemStatus:
     """Query all connected providers concurrently and merge into one verdict."""
     http = client or httpx.AsyncClient(timeout=15)
     try:
-        statuses = list(await asyncio.gather(*(_run(p, http, minutes) for p in providers)))
+        statuses = list(await asyncio.gather(*(_run(p, http, minutes, mcp) for p in providers)))
     finally:
         if client is None:
             await http.aclose()
@@ -244,7 +262,7 @@ async def check(
         state = "ok"
 
     if not connected:
-        summary = "no services detected; run `logopsy status --detect`"
+        summary = "no API credentials found; run `logopsy status --detect`"
     else:
         summary = f"{len(signals)} active signals from {len(connected) - len(failed)}/{len(connected)} services"
         if service:
@@ -254,12 +272,16 @@ async def check(
             summary += "; list cut off, may be incomplete" if partial else ""
         if failed:
             summary += f"; unreachable: {', '.join(failed)}"
+    mcp_only = [st.name for st in statuses if st.mcp and not st.connected]
+    if mcp_only:
+        summary += f"; not checked, MCP only: {', '.join(mcp_only)}"
     return SystemStatus(
         state=state,
         summary=summary,
         checked_at=datetime.now(timezone.utc),
         providers=statuses,
         signals=signals,
+        other_mcp=mcp.other if mcp else [],
     )
 
 
@@ -267,8 +289,8 @@ def exit_code(status: SystemStatus) -> int:
     return {"ok": 0, "unknown": 3}.get(status.state, 1)
 
 
-async def _run(provider: Provider, http: httpx.AsyncClient, minutes: int) -> ProviderStatus:
-    status = provider.connection()
+async def _run(provider: Provider, http: httpx.AsyncClient, minutes: int, mcp: McpScan | None) -> ProviderStatus:
+    status = provider.connection(mcp)
     if not status.connected:
         return status
     try:
@@ -290,12 +312,16 @@ async def _get(http: httpx.AsyncClient, url: str, headers: dict[str, str], param
     return resp.json()
 
 
-def _nearest_dotenv(start: Path) -> Path | None:
-    """Closest ``.env`` going up, not past the git root (or ``start`` outside a repo)."""
+def _project_dirs(start: Path) -> list[Path]:
+    """``start`` up to the git root, nearest first (only ``start`` outside a repo)."""
     start = start.resolve()
     chain = [start, *start.parents]
     root = next((i for i, d in enumerate(chain) if (d / ".git").exists()), 0)
-    return next((d / ".env" for d in chain[: root + 1] if (d / ".env").is_file()), None)
+    return chain[: root + 1]
+
+
+def _nearest_dotenv(start: Path) -> Path | None:
+    return next((d / ".env" for d in _project_dirs(start) if (d / ".env").is_file()), None)
 
 
 def _severity(label: str | None) -> Severity:

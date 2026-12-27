@@ -65,6 +65,10 @@ mcp_server.py ┘                                        ▲
   (alerts, not logs). Rules: `fetch()` errors become `.error`, and any error or no
   connected service makes the verdict `unknown`, never `ok`.
 
+- **`mcp_discovery.py`** — finds configured MCP servers per service and knows the
+  official ones. Read-only: never launch a configured server, never surface its
+  args, env, headers or URL path (secrets).
+
 - **`service.py`** — the only place with business logic. CLI and MCP are thin shells
   over it. Every function takes an explicit `SourceRegistry` (no global state) so it
   is testable with a fake source.

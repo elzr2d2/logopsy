@@ -86,16 +86,26 @@ def status(
     from logopsy import awareness
 
     providers = awareness.discover()
+    mcp = awareness.discover_mcp()
     if detect:
-        rows = [p.connection() for p in providers]
+        rows = [p.connection(mcp) for p in providers]
         if json_out:
             typer.echo(json.dumps([r.model_dump() for r in rows], indent=2))
             return
         for r in rows:
             mark = "✓" if r.connected else "✗"
             typer.echo(f"  {mark} {r.name}  ({r.origin if r.connected else r.detail})")
+            for m in r.mcp:
+                kind = "official" if m.official else "custom"
+                typer.echo(f"      MCP: {m.name}  {kind}, {m.transport} {m.target}  ({m.found_in})")
+            if not r.mcp:
+                typer.echo(f"      MCP: none configured; official: {r.official_mcp or 'none known'}")
+        if mcp.other:
+            typer.echo(f"  other MCP servers, not matched: {', '.join(m.name for m in mcp.other)}")
+        for path in mcp.unreadable:
+            typer.secho(f"  ! could not parse {path}", fg="yellow")
         return
-    result = asyncio.run(awareness.check(providers, minutes=minutes, service=service_name))
+    result = asyncio.run(awareness.check(providers, minutes=minutes, service=service_name, mcp=mcp))
     if json_out:
         _emit(result, True)
     else:
